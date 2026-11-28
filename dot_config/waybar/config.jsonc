@@ -52,6 +52,7 @@
         "exec": "~/.local/bin/waybar_ai_quota.sh",
         "return-type": "json",
         "interval": "once",
+        "signal": 9,
         "hide-empty-text": true,
         "on-click": "footclient -a floating --window-size-chars=58x18 ~/.local/bin/ai_quota.sh --wait"
     },

@@ -169,7 +169,7 @@ window#waybar {
     font-weight: 500;
 }
 #custom-quota.warning {
-    color: @c3;
+    color: @c7;
 }
 #custom-quota.critical {
     color: @c1;
