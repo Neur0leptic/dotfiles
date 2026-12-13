@@ -3,23 +3,74 @@ import os
 import secrets
 import string
 import sys
+import tempfile
 
-from pykeepass import PyKeePass
+
+def store_key(path, key):
+    """Write the derived key to path (mode 600), replacing the old one."""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
+                                   dir=os.path.dirname(path) or ".")
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def open_db(db, pwd, key_cache):
+    """Open the database, reusing the derived key in key_cache when it works.
+
+    Deriving the key (Argon2) is the slow part of opening. It runs only when
+    the cached key is missing or no longer opens the database.
+    """
+    from pykeepass import PyKeePass
+    from pykeepass.exceptions import CredentialsError
+
+    if key_cache:
+        try:
+            with open(key_cache, "rb") as f:
+                return PyKeePass(db, password=pwd, transformed_key=f.read())
+        except (OSError, CredentialsError):
+            pass
+    kp = PyKeePass(db, password=pwd)
+    if key_cache:
+        store_key(key_cache, kp.transformed_key)
+    return kp
+
+
+def save(kp):
+    # Saving with the derived key keeps the KDF salt (seeds and IVs still
+    # change), so the cached key stays valid and saving skips Argon2.
+    kp.save(transformed_key=kp.transformed_key)
 
 
 def main():
+    if len(sys.argv) < 2:
+        print("Usage: kp.py <cmd> [args]", file=sys.stderr)
+        sys.exit(1)
+
+    cmd = sys.argv[1]
+    if cmd == "gen":
+        # Needs no database.
+        length = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 24
+        chars = string.ascii_letters + string.digits + "!@#$%^&*"
+        sys.stdout.write("".join(secrets.choice(chars) for _ in range(length)))
+        return
+
     db = os.environ.get("KPASS_DB")
     pwd = os.environ.get("KPASS_PASSWORD")
     if not db or not pwd:
         print("E: KPASS_DB and KPASS_PASSWORD must be set", file=sys.stderr)
         sys.exit(1)
 
-    if len(sys.argv) < 2:
-        print("Usage: kp.py <cmd> [args]", file=sys.stderr)
-        sys.exit(1)
-
-    cmd = sys.argv[1]
-    kp = PyKeePass(db, password=pwd)
+    kp = open_db(db, pwd, os.environ.get("KPASS_KEY_CACHE"))
 
     if cmd == "ls":
         for entry in sorted(kp.entries, key=lambda item: item.title or ""):
@@ -73,18 +124,13 @@ def main():
                 index += 1
         if title:
             kp.add_entry(kp.root_group, title=title, **args)
-            kp.save()
+            save(kp)
 
     elif cmd == "rm":
         entry = kp.find_entries(title=" ".join(sys.argv[2:]), first=True)
         if entry:
             entry.delete()
-            kp.save()
-
-    elif cmd == "gen":
-        length = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 24
-        chars = string.ascii_letters + string.digits + "!@#$%^&*"
-        sys.stdout.write("".join(secrets.choice(chars) for _ in range(length)))
+            save(kp)
 
     elif cmd == "apply":
         entry = kp.find_entries(title=" ".join(sys.argv[2:]), first=True)
@@ -106,7 +152,7 @@ def main():
                 entry.url = value or ""
             elif key == "notes":
                 entry.notes = value or ""
-        kp.save()
+        save(kp)
 
 
 if __name__ == "__main__":

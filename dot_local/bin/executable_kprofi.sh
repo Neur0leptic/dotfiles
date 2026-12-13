@@ -40,6 +40,9 @@ fi
 
 CACHE_FILE="${runtime_dir%/}/kprofi-entries"
 CACHE_TTL=30
+# kp.py keeps the derived database key here, so the slow Argon2 step runs only
+# when this file is missing or no longer opens the database.
+KEY_CACHE="${runtime_dir%/}/kprofi-key"
 
 [ -f "${PLAINFILE}" ] || [ -f "${PASSFILE}" ] || fail "Missing ${PASSFILE}"
 [ -f "${DB}" ] || fail "Missing ${DB}"
@@ -49,7 +52,14 @@ cache_entries() {
         if [ -f "${CACHE_FILE}" ] && [ $(($(date +%s) - $(stat -c %Y "${CACHE_FILE}"))) -lt "${CACHE_TTL}" ]; then
                 cat "${CACHE_FILE}"
         else
-                kp ls | tee "${CACHE_FILE}"
+                # Write a temporary file first: a menu opened meanwhile never reads half a list.
+                local tmp
+                tmp=$(mktemp "${CACHE_FILE}.XXXXXX") || return
+                if kp ls > "${tmp}"; then
+                        mv -f -- "${tmp}" "${CACHE_FILE}" && cat "${CACHE_FILE}"
+                else
+                        rm -f -- "${tmp}"
+                fi
         fi
 }
 
@@ -75,7 +85,7 @@ fi
 [ -n "${PASS}" ] || fail "Failed to decrypt password"
 
 kp() {
-        KPASS_DB="${DB}" KPASS_PASSWORD="${PASS}" "${KP_BIN}" "$@"
+        KPASS_DB="${DB}" KPASS_PASSWORD="${PASS}" KPASS_KEY_CACHE="${KEY_CACHE}" "${KP_BIN}" "$@"
 }
 
 edit_entry() {
@@ -115,20 +125,26 @@ action_menu() {
         esac
 }
 
-main_choice=$(printf "Search\0icon\x1fsystem-search\nAdd\0icon\x1flist-add\nGenerate\0icon\x1fpreferences-system-power" | rofi -dmenu -show-icons -l 3 -p "KeePass")
+# Add and Generate first, then the entries; typing filters the list.
+menu_rows() {
+        printf "Add\0icon\x1flist-add\nGenerate\0icon\x1fpreferences-system-power\n"
+        cache_entries | while IFS= read -r e; do printf "%s\0icon\x1fkeepassxc\n" "$e"; done
+}
 
-[ -n "${main_choice}" ] || exit 0
+# rofi prints the row index and text ("-1 text" when nothing matched). The rows
+# come from a process substitution, so the script goes on when rofi closes,
+# even while the entry list is still loading.
+filter=()
+while :; do
+        main_choice=$(rofi -dmenu -show-icons -i -format 'i s' -p "KeePass" "${filter[@]}" < <(menu_rows))
+        [ -n "${main_choice}" ] || exit 0
+        [ "${main_choice%% *}" = "-1" ] || break
+        # Enter with no matching row: open the menu again with the same text.
+        filter=(-filter "${main_choice#* }")
+done
 
-case "${main_choice}" in
-        "Search")
-                entry=$(cache_entries | while IFS= read -r e; do printf "%s\0icon\x1fkeepassxc\n" "$e"; done | rofi -dmenu -show-icons -i -p "Entry")
-                [ -n "${entry}" ] || exit 0
-
-                kp pass "${entry}" | wl-copy
-                notify-send "KeePass" "Password copied: ${entry}"
-                action_menu "${entry}"
-                ;;
-        "Add")
+case "${main_choice%% *}" in
+        0) # Add
                 title=$(rofi -dmenu -show-icons -p "Title")
                 [ -n "${title}" ] || exit 0
                 user=$(rofi -dmenu -show-icons -p "Username (optional)")
@@ -178,7 +194,7 @@ case "${main_choice}" in
                                 ;;
                 esac
                 ;;
-        "Generate")
+        1) # Generate
                 length=$(printf "24\0icon\x1fpreferences-system-power\n16\0icon\x1fpreferences-system-power\n32\0icon\x1fpreferences-system-power\n64\0icon\x1fpreferences-system-power\nCustom\0icon\x1fpreferences-other" | rofi -dmenu -show-icons -l 5 -p "Length")
                 [ "${length}" = "Custom" ] && length=$(rofi -dmenu -p "Length (chars)")
                 [ -n "${length}" ] || length=24
@@ -187,5 +203,11 @@ case "${main_choice}" in
                 notify-send "KeePass" "Generated ${length}-char password copied"
                 printf '\nPassword: %s\n' "${pwgen}"
                 read -r -p "Press Enter..."
+                ;;
+        *) # An entry: copy its password
+                entry=${main_choice#* }
+                kp pass "${entry}" | wl-copy
+                notify-send "KeePass" "Password copied: ${entry}"
+                action_menu "${entry}"
                 ;;
 esac
