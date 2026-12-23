@@ -905,6 +905,11 @@ sync_chezmoi() (
                                 persistent_state="$state_home/chezmoi-private.boltdb"
                                 marker="$sync_state_dir/private-head"
                                 allowlist_rel="private-source-allowlist.txt"
+                                # A machine without a GPG recipient, such as the nas, has no private part.
+                                if [ ! -d "$source_dir" ] &&
+                                        [ -z "$(chezmoi execute-template '{{ .gpgRecipient }}' 2>/dev/null)" ]; then
+                                        continue
+                                fi
                                 if [ -t 0 ]; then
                                         GPG_TTY="$(tty)"
                                         export GPG_TTY

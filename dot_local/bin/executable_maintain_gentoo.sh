@@ -62,6 +62,10 @@ LONG_BUILDS=("www-client/librewolf" "net-libs/nodejs")
 WITH_LONG_BUILDS="0"
 FORCED_ACTION=""
 
+# A machine without a desktop, such as the nas, has no menus and stays on afterwards.
+SERVER="0"
+command -v rofi > "/dev/null" 2>&1 || SERVER="1"
+
 renew_env() {
         doas env-update && source "/etc/profile"
 }
@@ -96,7 +100,9 @@ update_wireguard_scripts() {
 
         for pair in "bin/wireguard.sh:/usr/local/bin/wireguard.sh" \
                 "libexec/wireguard-dns.sh:/usr/local/bin/wireguard-dns.sh" \
-                "init/openrc/wireguard-autoconnect:/etc/init.d/wireguard-autoconnect"; do
+                "init/openrc/wireguard-autoconnect:/etc/init.d/wireguard-autoconnect" \
+                "init/openrc/wireguard-rules:/etc/init.d/wireguard-rules" \
+                "init/openrc/wireguard-gateway:/etc/init.d/wireguard-gateway"; do
                 repo_file="${source_dir}/${pair%%:*}"
                 target="${pair#*:}"
                 [ -f "${repo_file}" ] && [ -f "${target}" ] || continue
@@ -340,7 +346,9 @@ copy_failed_logs() {
 }
 
 clean_old_modules() {
-        # Custom kernels only; a distribution kernel's modules belong to its package.
+        # Custom kernels only; a distribution kernel's modules belong to its package. A kernel
+        # with everything built in has no such directory.
+        [ -d "${MODULES_DIR}" ] || return 0
         find "${MODULES_DIR}" -mindepth "1" -maxdepth "1" -type "d" ! -name '*-dist' | sort -V | head -n "-1" | xargs -r doas rm -rf
 }
 
@@ -372,11 +380,71 @@ check_librewolf_update() {
         fi
 }
 
+repair_searxng() {
+        # SearXNG updates itself every Sunday. A new Python version breaks it at once, though.
+        doas test -d "/var/lib/searxng/venv" || return 0
+        doas -u "searxng" /var/lib/searxng/venv/bin/python -c "" 2> "/dev/null" || doas searxng-update ||
+                echo -e "${YELLOW}SearXNG does not start and could not be repaired.${NC}"
+}
+
+check_headscale_update() {
+        # Headscale does not come from Portage. A new version can change its database, so it
+        # is installed by hand, after a backup.
+        local installed latest
+
+        command -v headscale > "/dev/null" 2>&1 || return 0
+        installed="$(headscale version 2> "/dev/null" | grep -om "1" '[0-9][0-9.]*')" || true
+        latest="$(git ls-remote --tags --refs "https://github.com/juanfont/headscale" 2> "/dev/null" |
+                sed 's|.*/v||' | grep -x '[0-9.]*' | sort -V | tail -n "1")" || true
+
+        if [ -z "${latest}" ]; then
+                echo -e "${YELLOW}GitHub did not answer. Headscale was not checked.${NC}"
+        elif [ "${installed}" != "${latest}" ]; then
+                echo -e "${YELLOW}Headscale ${latest} is available (installed: ${installed}).${NC}"
+        else
+                echo -e "${BLUE}No Headscale update is waiting.${NC}"
+        fi
+}
+
+show_warnings() {
+        # What smartd, SnapRAID and the other jobs had to say since the last maintenance.
+        local file="/var/log/nas-warnings.log"
+
+        if doas test -s "${file}"; then
+                echo -e "${YELLOW}Warnings since the last maintenance:${NC}"
+                doas tail -n "20" "${file}"
+                doas mv -f "${file}" "${file}.old"
+        else
+                echo -e "${BLUE}No warnings since the last maintenance.${NC}"
+        fi
+}
+
 handle_action() {
         case "${1}" in
                 shutdown) doas openrc-shutdown -p "now" ;;
                 reboot) doas openrc-shutdown -r "now" ;;
         esac
+}
+
+offer_restart() {
+        # Programs that were replaced while they run show up as deleted.
+        local outdated answer
+
+        outdated="$(doas find /proc -maxdepth "2" -name "exe" -lname '* (deleted)' -printf '%l\n' 2> "/dev/null" |
+                sed 's/ (deleted)$//; s|.*/||' | sort -u | tr '\n' ' ')" || true
+
+        if [ "${KERNEL_IS_UPDATED:-1}" != "0" ]; then
+                echo -e "${YELLOW}A new kernel is in place.${NC}"
+        elif [ -n "${outdated}" ]; then
+                echo -e "${YELLOW}Still running in the old version: ${outdated}${NC}"
+        else
+                echo -e "${GREEN}No restart is needed.${NC}"
+                return
+        fi
+
+        [ -t "0" ] || return 0
+        read -r -p "Restart $(uname -n) now? [y/N] " answer
+        [[ "${answer}" != [yY]* ]] || handle_action "reboot"
 }
 
 handle_shutdown() {
@@ -500,6 +568,25 @@ main() {
                 "create_logs" "backup_kernel_config" "update_kernel" "update_nvidia" "copy_failed_logs"
                 "clean_old_modules" "clean_temp_files" "run_fstrim" "check_librewolf_update")
 
+        if [ "${SERVER}" -eq "1" ]; then
+                tasks["repair_searxng"]="Check that SearXNG still starts.
+                                   SearXNG checked."
+
+                tasks["check_headscale_update"]="Check for a Headscale update.
+                                           Headscale checked."
+
+                tasks["show_warnings"]="Show what the machine warned about.
+                                  Warnings shown."
+
+                unset 'tasks[update_librewolf]' 'tasks[update_nvidia]' 'tasks[check_librewolf_update]'
+
+                task_order=("renew_env" "sync_chezmoi" "update_chezmoi_extras" "update_wireguard_scripts"
+                        "sync_repos" "update_world" "update_live" "remove_unneeded" "repair_searxng"
+                        "create_logs" "backup_kernel_config" "update_kernel" "copy_failed_logs"
+                        "clean_old_modules" "clean_temp_files" "run_fstrim" "check_headscale_update"
+                        "show_warnings")
+        fi
+
         TOTAL_TASKS="${#tasks[@]}"
         TASK_NUMBER="1"
 
@@ -554,6 +641,8 @@ main() {
 
         if [ -n "${FORCED_ACTION}" ]; then
                 handle_action "${FORCED_ACTION}"
+        elif [ "${SERVER}" -eq "1" ]; then
+                "offer_restart"
         else
                 "handle_shutdown"
         fi

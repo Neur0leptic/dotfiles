@@ -53,6 +53,39 @@ dwl-machines/**
 .local/share/Kvantum/Neurowave/**
 .local/bin/setup_librewolf.sh
 .local/bin/setup_browser_theme.sh
+.chezmoiscripts/05-create-external-dirs.sh
+.chezmoiscripts/10-create-xdg-dirs.sh
+.chezmoiscripts/20-install-timer.sh
+.chezmoiscripts/65-portable-fonts.sh
+.chezmoiscripts/70-dconf.sh
+.config/Kvantum/**
+.config/clipse/**
+.config/concord/**
+.config/fontconfig/**
+.config/gtk-3.0/**
+.config/gtk-4.0/**
+.config/helium-browser-flags.conf
+.config/imv/**
+.config/mimeapps.list
+.config/mpv/**
+.config/nchat/**
+.config/neurowave/**
+.config/pipewire/**
+.config/qt6ct/**
+.config/rofi/**
+.config/satty/**
+.config/swaylock/**
+.config/systemd/**
+.config/user-dirs.dirs
+.config/user-dirs.locale
+.config/vesktop/**
+.config/wireplumber/**
+.config/xdg-desktop-portal/**
+.config/yay/**
+.config/zathura/**
+.local/share/applications/**
+.local/share/icons/**
+.local/src/**
 {{- end }}
 
 # Historical presets are replaced by the concrete machine-settings data.

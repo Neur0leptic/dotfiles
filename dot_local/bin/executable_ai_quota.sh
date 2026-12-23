@@ -235,7 +235,7 @@ via_omen() {
 
 data() {
         if via_omen; then
-                remote=$("$HOME/.local/bin/ssh_connection.sh" .local/bin/ai_quota.sh --json < /dev/null 2> /dev/null)
+                remote=$("$HOME/.local/bin/ssh_connection.sh" --omen .local/bin/ai_quota.sh --json < /dev/null 2> /dev/null)
                 if printf '%s\n' "$remote" | jq -e 'type == "object"' > /dev/null 2>&1; then
                         printf '%s\n' "$remote"
                 else
@@ -252,7 +252,7 @@ data() {
 # Uses a Claude limit reset, as Claude Code's /limit-reset does, and prints the outcome.
 use_reset() {
         if via_omen; then
-                outcome=$("$HOME/.local/bin/ssh_connection.sh" .local/bin/ai_quota.sh --use-reset "$1" \
+                outcome=$("$HOME/.local/bin/ssh_connection.sh" --omen .local/bin/ai_quota.sh --use-reset "$1" \
                         < /dev/null 2> /dev/null) || outcome='The Omen is not reachable.'
                 printf '%s\n' "${outcome:-The reset could not be confirmed. Check again in a minute.}"
                 return
