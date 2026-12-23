@@ -40,20 +40,25 @@ ctrl() {
         grep -vxFf "${1}" "${2}"
 }
 
-curl -s ${hsts_urls} | crrction
+updt_hsts() {
+        curl -s ${hsts_urls} | crrction
+        nhsts="$(ctrl "${hsts}" "${tmp_hsts}" | wc -l)"
+
+        # chezmoi reads /etc/hosts until a loopback name with a domain; keep one above the list.
+        lpbck="127.0.1.1 $(uname -n).home.arpa $(uname -n)"
+        grep -qxF "${lpbck}" "${hsts}" || ${prv} sed -i "1i ${lpbck}" "${hsts}"
+
+        [ "$(wc -l < "${hsts}")" -lt "10" ] && echo " " | ${prv} tee -a "${hsts}" > /dev/null
+
+        ctrl "${hsts}" "${tmp_hsts}" | ${prv} tee -a "${hsts}" > /dev/null
+}
+
+# Behind the nas its Pi-hole blocks for every device, so /etc/hosts stays short.
+nhsts=0
+${prv} test -e "/etc/wireguard/gateway" || updt_hsts
+
 curl -s "${trckrs_url}" | clnup
-
-nhsts="$(ctrl "${hsts}" "${tmp_hsts}" | wc -l)"
 ntrckrs="$(wc -l < "${tmp_trckrs}")"
-
-# chezmoi reads /etc/hosts until a loopback name with a domain; keep one above the list.
-lpbck="127.0.1.1 $(uname -n).home.arpa $(uname -n)"
-grep -qxF "${lpbck}" "${hsts}" || ${prv} sed -i "1i ${lpbck}" "${hsts}"
-
-[ "$(wc -l < "${hsts}")" -lt "10" ] && echo " " | ${prv} tee -a "${hsts}" > /dev/null
-
-ctrl "${hsts}" "${tmp_hsts}" | ${prv} tee -a "${hsts}" > /dev/null
-
 cat "${tmp_trckrs}" > "${trckrs}"
 
 [ "${nhsts}" != 0 ] && notify-send -r 5560 "Hosts & Trackers" "${nhsts} new hosts"

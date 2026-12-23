@@ -1,4 +1,17 @@
 #!/bin/sh
+
+# With the nas as the way out, wireguard.sh keeps the present way in this file.
+if read -r way _ 2> /dev/null < /run/wireguard-exit && [ "$way" != "mullvad" ]; then
+        case "$way" in
+                gateway) echo '{"text":"","class":"vpn","tooltip":"VPN: through the nas"}' ;;
+                vps) echo '{"text":"VPS","class":"vpn-off","tooltip":"The nas does not answer: through the VPS"}' ;;
+                line) echo '{"text":"","class":"vpn-none","tooltip":"No connection: neither the nas nor the VPS answers"}' ;;
+                off) echo '{"text":"","class":"vpn-none","tooltip":"VPN: off"}' ;;
+                *) echo '{"text":"","class":"vpn-none","tooltip":"VPN: error, see /var/log/wireguard-check.log"}' ;;
+        esac
+        exit
+fi
+
 PHYS="$(ip route show default 2> /dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}' | head -1)"
 
 quad9() {

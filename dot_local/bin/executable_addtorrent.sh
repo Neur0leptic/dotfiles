@@ -47,6 +47,16 @@ tor_id() {
         i="${i%,}"
 }
 
+# Torrents may leave only through Mullvad. Behind the nas wireguard.sh sees to that; elsewhere it
+# just starts the program.
+start_daemon() {
+        if command -v wireguard.sh > /dev/null 2>&1; then
+                wireguard.sh mullvad-only transmission-daemon
+        else
+                transmission-daemon
+        fi
+}
+
 add() {
         MAGNET="$(wl-paste)"
 
@@ -64,7 +74,7 @@ add() {
         done < "${XDG_DATA_HOME}/trackers.txt"
 
         pidof transmission-daemon > "/dev/null" || {
-                transmission-daemon
+                start_daemon
                 sleep "3"
         }
 
@@ -280,6 +290,6 @@ case "${C}" in
         "Disable All Files") no_download ;;
         "Search") search ;;
         "Killall") killsv ;;
-        "Daemon") transmission-daemon && n "Transmission ready" ;;
+        "Daemon") start_daemon && n "Transmission ready" ;;
         *) exit ;;
 esac

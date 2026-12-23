@@ -406,8 +406,8 @@ main() {
         tasks["update_librewolf"]="Update Arkenfox and clean obsolete preferences.
 			   LibreWolf profile maintained."
 
-        tasks["update_blocklists"]="Update blocklists and trackers.
-                              Blocklists updated."
+        tasks["update_blocklists"]="Update torrent trackers, and blocklists without the nas.
+                              Trackers and blocklists checked."
 
         tasks["update_nchat_signal"]="Check and build nchat with Signal.
 		       Nchat checked/built."

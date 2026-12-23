@@ -4,6 +4,13 @@
 # the chosen book in ~/Books. A question left empty is not used as a filter.
 # Words given as arguments skip the questions: get_books.sh pride prejudice
 
+# LibGen may see only Mullvad's address. Behind the nas wireguard.sh sees to that; elsewhere it
+# just starts the script.
+if [ -z "${GET_BOOKS_MULLVAD:-}" ] && command -v wireguard.sh >/dev/null 2>&1; then
+	export GET_BOOKS_MULLVAD=1
+	exec wireguard.sh mullvad-only "$0" "$@"
+fi
+
 LIBGEN_DOMAIN="libgen.li"
 BOOKS_DIR="${HOME}/Books"
 # Tries in a row that bring no new data before a download is given up
