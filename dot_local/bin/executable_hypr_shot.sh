@@ -4,7 +4,7 @@ mode="${1:-region}"
 
 case "$mode" in
         region)
-                geo="$(slurp)"
+                geo="$(slurp)" || exit 0
                 sleep 0.2
                 grim -t ppm -g "${geo}" - | satty --filename -
                 ;;

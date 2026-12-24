@@ -1,0 +1,4 @@
+{
+  // Cut long lines at the window edge; wrapped ones break the logo.
+  "display": { "disableLinewrap": true }
+}
