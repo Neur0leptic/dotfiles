@@ -38,7 +38,7 @@ hl.bind(M .. " + W", hl.dsp.exec_cmd(BR))
 --  ⇧ W           → alt browser (helium)
 hl.bind(M .. " + SHIFT + W", hl.dsp.exec_cmd(ABR))
 --  A           → claude-code terminal
-hl.bind(M .. " + A", hl.dsp.exec_cmd("footclient -a opencode-float --window-size-chars=110x45 claude"))
+hl.bind(M .. " + A", hl.dsp.exec_cmd("footclient -a opencode-float --window-size-chars=110x45 ssh_connection.sh -t .local/bin/code_session.sh"))
 --  ⇧ A           → opencode terminal
 hl.bind(M .. " + SHIFT + A", hl.dsp.exec_cmd("footclient -a opencode-float --window-size-chars=110x45 opencode"))
 {{ if .features.mail -}}
