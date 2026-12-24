@@ -3,7 +3,8 @@
 # cached or kept running. Without arguments it draws them in the terminal, --wait also
 # waits for Enter (for the Waybar click window) and offers a Claude limit reset that can
 # be used now, --use-reset ID uses that reset, and --json prints the data for
-# waybar_ai_quota.sh. The logins come from Claude Code and OpenCode.
+# waybar_ai_quota.sh. The Claude login comes from Claude Code on the nas, which answers for
+# the laptops; the ChatGPT login comes from OpenCode on this machine.
 
 usage() {
         printf 'Usage: ai_quota.sh [--json | --wait | --use-reset ID]\n' >&2
@@ -20,6 +21,7 @@ case "${1:-}" in
         *) usage ;;
 esac
 set -f
+PATH=$PATH:/opt/bin # Claude Code on the nas; a command over SSH does not have it.
 nl='
 '
 
@@ -142,7 +144,9 @@ claude_quota() {
         # The limit resets come from Claude Code's reset program (cedar_ember). The answer
         # says whether one can be used now; otherwise the note gives Claude Code's reason.
         printf '%s\n' "$body" | jq -c --arg plan "$plan" '
-		def epoch: try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null;
+		# No regular expressions: jq on the nas is built without them.
+		def epoch: if endswith("Z") or endswith("+00:00") then try (.[:19] + "Z" | fromdateiso8601) catch null
+			else null end;
 		def window($label): {label: $label,
 			used: (.utilization | if type == "number" then . else null end),
 			resets_at: (.resets_at | if type == "string" then epoch else null end)};
@@ -172,7 +176,8 @@ claude_quota() {
 				   needs_limit: "usable once you reach a limit it refills"}[tostring] // "cannot be used right now"
 			end;
 		def resets: .cedar_ember as $s | [$s.grants // [] | .[] | objects
-			| select((.id | type == "string" and test("^[a-z0-9_-]{1,40}$"))
+			| select((.id | type == "string" and . != "" and length <= 40
+					and explode - ("abcdefghijklmnopqrstuvwxyz0123456789_-" | explode) == [])
 				and (.resets_left | type == "number" and . > 0))
 			| kind as $kind | (.ends_at | if type == "string" then epoch else null end) as $ends
 			| select($ends == null or $ends > now)
@@ -228,32 +233,28 @@ codex_quota() {
 	' 2> /dev/null || failure Codex G 'Unexpected answer from OpenAI.'
 }
 
-# The X220 (Gentoo) has no logins of its own, so the Omen answers for it.
-via_omen() {
-        [ -r /etc/os-release ] && . /etc/os-release && [ "${ID:-}" = gentoo ]
+on_nas() {
+        [ "$(uname -n)" = nas ]
 }
 
 data() {
-        if via_omen; then
-                remote=$("$HOME/.local/bin/ssh_connection.sh" --omen .local/bin/ai_quota.sh --json < /dev/null 2> /dev/null)
-                if printf '%s\n' "$remote" | jq -e 'type == "object"' > /dev/null 2>&1; then
-                        printf '%s\n' "$remote"
-                else
-                        jq -cn '{fetched_at: (now | floor), error: "The Omen is not reachable."}'
-                fi
-                return
-        fi
         {
-                claude_quota
+                if on_nas; then
+                        claude_quota
+                else
+                        "$HOME/.local/bin/ssh_connection.sh" .local/bin/ai_quota.sh --json < /dev/null 2> /dev/null |
+                                jq -ce '.providers[] | select(.name == "Claude")' 2> /dev/null ||
+                                failure Claude C 'No answer from the nas.'
+                fi
                 codex_quota
         } | jq -cs '{fetched_at: (now | floor), providers: .}'
 }
 
 # Uses a Claude limit reset, as Claude Code's /limit-reset does, and prints the outcome.
 use_reset() {
-        if via_omen; then
-                outcome=$("$HOME/.local/bin/ssh_connection.sh" --omen .local/bin/ai_quota.sh --use-reset "$1" \
-                        < /dev/null 2> /dev/null) || outcome='The Omen is not reachable.'
+        if ! on_nas; then
+                outcome=$("$HOME/.local/bin/ssh_connection.sh" .local/bin/ai_quota.sh --use-reset "$1" \
+                        < /dev/null 2> /dev/null) || outcome='No answer from the nas.'
                 printf '%s\n' "${outcome:-The reset could not be confirmed. Check again in a minute.}"
                 return
         fi
@@ -351,8 +352,7 @@ show() {
 			+ (if .error then [line([["33", .error]])] else [(.windows[] | window[]), (.resets[]? | limit_reset[])] end);
 		[row([["1;35", "AI QUOTA"]]; [["2", (.fetched_at | strflocaltime("%H:%M"))]]),
 		 line([])]
-		+ (if .error then [line([["33", .error]])]
-		   elif (.providers | length) == 0 then [line([["33", "No Claude Code or OpenCode login here."]])]
+		+ (if (.providers | length) == 0 then [line([["33", "No Claude Code or OpenCode login here."]])]
 		   else [.providers | to_entries[] | (if .key > 0 then [line([])] else [] end) + (.value | provider) | .[]]
 		   end)
 		| .[]

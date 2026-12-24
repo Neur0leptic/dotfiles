@@ -3,10 +3,10 @@
 # again on signal 9 (sent after a limit reset is used); nothing polls in the background.
 # Each provider shows its 5-hour window, or 0% once the weekly window is used up, and the
 # tooltip lists both. A full limit reset waiting to be used turns the letter yellow (the
-# theme's @c3). It stays hidden without any login on this machine, while the Omen is off
-# (X220), for a provider whose subscription has ended and for a provider whose quota could
-# not be read (no "?"); when no provider can be shown, the whole module is hidden. The
-# terminal view and the tooltip still say why.
+# theme's @c3). A provider without a login, whose subscription has ended or whose quota could
+# not be read (no "?", for example while the nas does not answer) is left out; when no
+# provider can be shown, the whole module is hidden. The terminal view and the tooltip still
+# say why.
 
 quota=$("$HOME/.local/bin/ai_quota.sh" --json 2>/dev/null)
 printf '%s\n' "$quota" | jq -ce '
@@ -24,7 +24,7 @@ printf '%s\n' "$quota" | jq -ce '
 		      (.resets[]? | "  " + (.label[:1] | ascii_upcase) + .label[1:] + "  \(.left) left" + until)]
 		| join("\n") end);
 	def letter: if any(.resets[]?; .kind == "full") then "<span color=\"#F8FD00\">\(.short)</span>" else .short end;
-	if .error or ([.providers[] | select(.error | not)] | length) == 0 then {text: ""}
+	if ([.providers[] | select(.error | not)] | length) == 0 then {text: ""}
 	else ([.providers[] | select(.error | not) | shown | numbers] | min // 100) as $min
 		| {text: ([.providers[] | select(.error | not) | letter + " " + (shown | if . == null then "—" else "\(.)%" end)] | join("  ")),
 		   tooltip: ([.providers[] | details] | join("\n\n") | @html),
