@@ -3,6 +3,16 @@
 # Ask for a title, author, year and language, search LibGen for PDFs and save
 # the chosen book in ~/Books. A question left empty is not used as a filter.
 # Words given as arguments skip the questions: get_books.sh pride prejudice
+#
+# On our own machines all of this happens on the nas. ~/Books there is the folder of
+# Audiobookshelf, and "a" looks for the same words as an audiobook on the torrent sites.
+
+# Only the nas has this command.
+TORRENT="/usr/local/bin/torrent"
+
+if [ ! -x "$TORRENT" ] && command -v ssh_connection.sh >/dev/null 2>&1; then
+	exec ssh_connection.sh -t ".local/bin/get_books.sh '$(printf '%s' "$*" | sed "s/'/'\\\\''/g")'"
+fi
 
 # LibGen may see only Mullvad's address. Behind the nas wireguard.sh sees to that; elsewhere it
 # just starts the script.
@@ -69,6 +79,15 @@ END {
 		print clean(title) "\037" clean(cell[3]) "\037" clean(cell[4]) "\037" clean(cell[5]) \
 			"\037" clean(cell[6]) "\037" clean(cell[8]) "\037" md5 "\037" clean(edition)
 	}
+}'
+
+# The same for audiobooks, which come as title, size in bytes, seeders and site.
+SHOW_AUDIO='
+BEGIN { FS = "\037" }
+{
+	size = ($2 >= 1073741824) ? sprintf("%.1f GB", $2 / 1073741824) : sprintf("%d MB", $2 / 1048576)
+	printf "%s%2d%s  %s%s%s\n", cy, NR, cn, cw, $1, cn
+	printf "    %s%s · %d %s · %s%s\n", cb, size, $3, ($3 == 1 ? "seeder" : "seeders"), $4, cn
 }'
 
 # Two lines per book: number and title, then authors, edition, publisher, year,
@@ -191,13 +210,25 @@ ask_questions() {
 	done
 }
 
+# curl for LibGen. The nas can be on its way over the VPS for a while; LibGen must not see that
+# address, so nothing is sent then.
+libgen() {
+	case "$(cat /run/wireguard-exit 2>/dev/null)" in
+	vps*)
+		error "Mullvad is not reachable right now, and LibGen may be opened only through it."
+		return 1
+		;;
+	esac
+	curl --connect-timeout 20 -A "$USERAGENT" "$@"
+}
+
 # $1: words to search, $2: LibGen columns to search them in
 # Returns 1 when LibGen cannot be reached and 2 when its page cannot be read.
 search() {
 	REQ="$(printf '%s' "$1" | sed 's/["*:+~<>()@-]/ /g') ext:pdf"
 	[ -n "$YEAR" ] && REQ="${REQ} year:${YEAR}"
 	[ -n "$BOOK_LANG" ] && REQ="${REQ} lang:${BOOK_LANG}"
-	curl -fsS --connect-timeout 20 --max-time 60 -A "$USERAGENT" -o "${WORK}/page.html" \
+	libgen -fsS --max-time 60 -o "${WORK}/page.html" \
 		-G "https://${LIBGEN_DOMAIN}/index.php" --data-urlencode "req=${REQ}" \
 		--data "${2}&objects%5B%5D=f&topics%5B%5D=l&topics%5B%5D=f&res=25&filesuns=all&gmode=on" || return 1
 	awk "$PARSE" "${WORK}/page.html" > "${WORK}/parsed"
@@ -210,28 +241,43 @@ search() {
 	return 0
 }
 
+# The words of the last search as an audiobook, the most shared first
+search_audiobooks() {
+	printf '\n'
+	info "Searching audiobooks..."
+	doas "$TORRENT" search 3030 "$QUERY" > "${WORK}/parsed" || {
+		error "The search for audiobooks did not work. Try again later."
+		return 1
+	}
+	TOTAL="$(wc -l < "${WORK}/parsed")"
+	[ "$TOTAL" -gt 0 ] || {
+		error "No audiobook found."
+		return 1
+	}
+	sed 25q "${WORK}/parsed" > "${WORK}/books"
+	COUNT="$(wc -l < "${WORK}/books")"
+	KIND="audiobook"
+}
+
 show_results() {
 	printf '\n'
-	awk -v cy="$YELLOW" -v cb="$BLUE" -v cw="$BOLD" -v cn="$NC" "$SHOW" "${WORK}/books"
+	LINES="$SHOW"
+	[ "$KIND" = "audiobook" ] && LINES="$SHOW_AUDIO"
+	awk -v cy="$YELLOW" -v cb="$BLUE" -v cw="$BOLD" -v cn="$NC" "$LINES" "${WORK}/books"
 	[ "$TOTAL" -gt "$COUNT" ] 2>/dev/null &&
 		printf '%sShowing %d of %d. Add more details to narrow the list.%s\n' "$BLUE" "$COUNT" "$TOTAL" "$NC"
 }
 
-# "Author - Title" without characters that cannot be in a file name, cut to
-# 180 bytes so the year and ".pdf" still fit
-book_name() {
-	printf '%s\n%s\n' "$1" "$2" | awk '
-		NR == 1 { author = $0; sub(/[[:space:]]*;.*/, "", author); sub(/[[:space:],]+$/, "", author) }
-		NR == 2 { title = $0 }
-		END {
-			if (title == "") exit
-			name = (author != "" ? author " - " : "") title
-			gsub(/\//, "-", name)
-			gsub(/[[:cntrl:]]/, "", name)
-			gsub(/[[:space:]]+/, " ", name)
-			sub(/^[ .-]+/, "", name)
-			print name
-		}' | cut -b 1-180 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null | sed 's/[ .]*$//'
+# $1 without characters that cannot be in a file name, cut to 180 bytes so the
+# year and ".pdf" still fit
+file_name() {
+	printf '%s\n' "$1" | awk '{
+		gsub(/\//, "-")
+		gsub(/[[:cntrl:]]/, "")
+		gsub(/[[:space:]]+/, " ")
+		sub(/^[ .-]+/, "")
+		print
+	}' | cut -b 1-180 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null | sed 's/[ .]*$//'
 }
 
 # Size in bytes, 0 when the file does not exist
@@ -257,11 +303,6 @@ get_book() {
 	IFS="$OLD_IFS"
 	B_TITLE="$1" B_AUTHOR="$2" B_YEAR="$4" B_MD5="$7"
 
-	mkdir -p "$BOOKS_DIR" || {
-		error "Could not create ${BOOKS_DIR}."
-		return 1
-	}
-
 	printf '\n%sDownloading:%s %s\n' "$BLUE" "$NC" "$B_TITLE"
 	BOOK="${WORK}/book.pdf"
 	rm -f "$BOOK"
@@ -269,12 +310,12 @@ get_book() {
 	while :; do
 		before="$(file_size "$BOOK")"
 		# The download link carries a key, so it is fetched again for every try.
-		LINK="$(curl -fsS --connect-timeout 20 --max-time 60 -A "$USERAGENT" "https://${LIBGEN_DOMAIN}/ads.php?md5=${B_MD5}" |
+		LINK="$(libgen -fsS --max-time 60 "https://${LIBGEN_DOMAIN}/ads.php?md5=${B_MD5}" |
 			sed -n 's/.*href="\(get\.php?md5=[^"]*\)".*/\1/p' | head -n 1 | sed 's/&amp;/\&/g')"
 		status=1
 		if [ -n "$LINK" ]; then
 			# -C - continues the part that an earlier try left behind.
-			curl -fL -C - $PROGRESS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -A "$USERAGENT" \
+			libgen -fL -C - $PROGRESS --speed-limit 1024 --speed-time 60 \
 				-o "$BOOK" "https://${LIBGEN_DOMAIN}/${LINK}"
 			status=$?
 		fi
@@ -311,28 +352,50 @@ get_book() {
 		return 1
 	}
 
-	NAME="$(book_name "$B_AUTHOR" "$B_TITLE")"
-	[ -n "$NAME" ] || NAME="$B_MD5"
 	case "$B_YEAR" in
-	[0-9][0-9][0-9][0-9]) NAME="${NAME} (${B_YEAR})" ;;
+	[0-9][0-9][0-9][0-9]) ;;
+	*) B_YEAR="" ;;
 	esac
-	DEST="${BOOKS_DIR}/${NAME}.pdf"
+	# Only the first author
+	B_AUTHOR="$(printf '%s\n' "$B_AUTHOR" | sed 's/[[:space:]]*;.*//; s/[[:space:],]*$//')"
+	NAME="$B_MD5"
+	[ -n "$B_TITLE" ] && NAME="$(file_name "${B_AUTHOR:+${B_AUTHOR} - }${B_TITLE}")${B_YEAR:+ (${B_YEAR})}"
+	DIR="$BOOKS_DIR"
+	if [ -x "$TORRENT" ]; then
+		# Audiobookshelf reads author, year and title from the folders, and its group may write there.
+		umask 002
+		DIR="${DIR}/$(file_name "${B_AUTHOR:-Unknown}")/$(file_name "${B_YEAR:+${B_YEAR} - }${B_TITLE:-$B_MD5}")"
+	fi
+	DEST="${DIR}/${NAME}.pdf"
 	i=2
 	while [ -e "$DEST" ]; do
-		DEST="${BOOKS_DIR}/${NAME} (${i}).pdf"
+		DEST="${DIR}/${NAME} (${i}).pdf"
 		i=$((i + 1))
 	done
-	mv "$BOOK" "$DEST" || {
-		error "Could not save the book in ${BOOKS_DIR}."
+	mkdir -p "$DIR" && cp "$BOOK" "$DEST" || {
+		error "Could not save the book in ${DIR}."
 		return 1
 	}
 	printf '%sSaved:%s %s\n' "$GREEN" "$NC" "$DEST"
 }
 
-# Returns when a new search is wanted; quits after q or a saved book.
+get_audiobook() {
+	ROW="$(sed -n "${1}p" "${WORK}/books")"
+	doas "$TORRENT" add audiobooks "${ROW##*"$SEP"}" >/dev/null || {
+		error "This download did not start. Try another number."
+		return 1
+	}
+	printf '\n%sDownloading:%s %s\n' "$GREEN" "$NC" "${ROW%%"$SEP"*}"
+	info "It shows up in Audiobookshelf when it is complete."
+}
+
+# Returns when a new search is wanted; quits after q or a chosen book.
 choose_book() {
 	while :; do
-		printf '\n%sNumber to download, Enter for a new search, q to quit:%s ' "$YELLOW" "$NC"
+		CHOICES="Enter for a new search, q to quit:"
+		[ -x "$TORRENT" ] && [ "$KIND" = "PDF" ] && CHOICES="a for audiobooks, ${CHOICES}"
+		[ "$COUNT" -gt 0 ] && CHOICES="Number to download, ${CHOICES}"
+		printf '\n%s%s%s ' "$YELLOW" "$CHOICES" "$NC"
 		read -r CHOICE || {
 			printf '\n'
 			exit 0
@@ -343,15 +406,27 @@ choose_book() {
 			return
 			;;
 		q | Q) exit 0 ;;
+		a | A)
+			if [ -x "$TORRENT" ]; then
+				search_audiobooks && show_results
+				continue
+			fi
+			;;
 		*[!0-9]*) ;;
 		*)
 			if [ "$CHOICE" -ge 1 ] 2>/dev/null && [ "$CHOICE" -le "$COUNT" ]; then
-				get_book "$CHOICE" && exit 0
+				if [ "$KIND" = "audiobook" ]; then
+					get_audiobook "$CHOICE" && exit 0
+				else
+					get_book "$CHOICE" && exit 0
+				fi
 				continue
 			fi
 			;;
 		esac
-		if [ "$COUNT" -eq 1 ]; then
+		if [ "$COUNT" -eq 0 ]; then
+			error "There is nothing to download here."
+		elif [ "$COUNT" -eq 1 ]; then
 			error "Type 1 to download this book."
 		else
 			error "Type a number from 1 to ${COUNT}."
@@ -417,11 +492,15 @@ while :; do
 		exit 1
 		;;
 	esac
-	[ "$COUNT" -gt 0 ] || {
+	KIND="PDF"
+	if [ "$COUNT" -gt 0 ]; then
+		show_results
+	else
 		error "No PDF found. Try fewer words, or leave the year and language empty."
-		printf '\n'
-		continue
-	}
-	show_results
+		[ -x "$TORRENT" ] || {
+			printf '\n'
+			continue
+		}
+	fi
 	choose_book
 done

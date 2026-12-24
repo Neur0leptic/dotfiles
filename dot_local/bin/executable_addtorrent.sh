@@ -8,6 +8,24 @@ pr() {
         printf "%s\n" "${@}"
 }
 
+# The nas downloads for all our machines: its "torrent" command hands everything on to its
+# Transmission. A machine without the nas uses its own.
+NAS=""
+command -v ssh_connection.sh > /dev/null 2>&1 && NAS="1"
+
+transmission() {
+        [ "${NAS}" ] || {
+                transmission-remote "${@}"
+                return
+        }
+        # The words go through a shell on the nas, so each one is quoted.
+        words=""
+        for word in "${@}"; do
+                words="${words} '$(pr "${word}" | sed "s/'/'\\\\''/g")'"
+        done
+        ssh_connection.sh "doas /usr/local/bin/torrent${words}"
+}
+
 m() {
         tmp="/tmp/rofi_m_$$"
         cat > "$tmp"
@@ -33,7 +51,7 @@ m() {
 }
 
 find_id() {
-        opts="$(transmission-remote -l | sed -E '1d;$d; s/^ *([0-9]+).*\s{2,}(.+)$/\1 \2/')"
+        opts="$(transmission -l | sed -E '1d;$d; s/^ *([0-9]+).*\s{2,}(.+)$/\1 \2/')"
         id="$(pr "${opts}" | m "Torrent List" -multi-select | hck -Ld ' ' -f1)"
 }
 
@@ -57,6 +75,25 @@ start_daemon() {
         fi
 }
 
+# Jellyfin shows films and series, Audiobookshelf audiobooks and books. The rest is in
+# ~/nas/downloads/other.
+add_nas() {
+        FOLDER="$(printf "Film\0icon\037video-x-generic\nSeries\0icon\037folder-videos\nAudiobook\0icon\037audio-x-generic\nBook\0icon\037x-office-document\nOther\0icon\037folder" | m "Download to")"
+
+        case "${FOLDER}" in
+                "Film") FOLDER="films" ;;
+                "Series") FOLDER="series" ;;
+                "Audiobook") FOLDER="audiobooks" ;;
+                "Book") FOLDER="books" ;;
+                "Other") FOLDER="other" ;;
+                *) exit ;;
+        esac
+
+        HASH="${MAGNET#*btih:}"
+        HASH="${HASH%%&*}"
+        transmission add "${FOLDER}" "${MAGNET}" && n "\"${HASH}\" added to ${FOLDER}." || n "The nas did not take \"${HASH}\"."
+}
+
 add() {
         MAGNET="$(wl-paste)"
 
@@ -67,6 +104,11 @@ add() {
                         n "Clipboard not valid"
                         exit
                 }
+        }
+
+        [ "${NAS}" ] && {
+                add_nas
+                return
         }
 
         while read -r tracker; do
@@ -87,7 +129,7 @@ add() {
 remove() {
         tor_id
 
-        transmission-remote -t ${i} -r && n "${i} removed"
+        transmission -t ${i} -r && n "${i} removed"
 }
 
 tor_prio() {
@@ -96,9 +138,9 @@ tor_prio() {
         PRIORITY="$(printf "High\0icon\037audio-volume-high\nNormal\0icon\037audio-volume-medium\nLow\0icon\037audio-volume-low" | m "Select Priority")"
 
         case "${PRIORITY}" in
-                "High") transmission-remote -t "${id}" -Bh ;;
-                "Normal") transmission-remote -t "${id}" -Bn ;;
-                "Low") transmission-remote -t "${id}" -Bl ;;
+                "High") transmission -t "${id}" -Bh ;;
+                "Normal") transmission -t "${id}" -Bn ;;
+                "Low") transmission -t "${id}" -Bl ;;
                 *) exit ;;
         esac && n "\"${id}\" priority set to ${PRIORITY}."
 }
@@ -106,7 +148,7 @@ tor_prio() {
 file_prio() {
         find_id
 
-        sel="$(transmission-remote -t "${id}" -f |
+        sel="$(transmission -t "${id}" -f |
                 sed -E '1,2d; s/^[ ]*([0-9]+):[ ]+([^ ]+ +){3}([^ ]+ [^ ]+)[ ]+(.*)/\1 \3 \4/' |
                 m "Files of ${id}" -multi-select | hck -Ld ' ' -f1)"
 
@@ -126,7 +168,7 @@ file_prio() {
                 *) exit ;;
         esac
 
-        transmission-remote -t "${id}" ${ARGS}
+        transmission -t "${id}" ${ARGS}
         n "Prio ${PRIORITY}: ${i}"
 }
 
@@ -136,15 +178,15 @@ start_stop() {
         tor_id
 
         case "${CHOICE}" in
-                "Start") transmission-remote -t "${i}" --start && n "Started: ${i}" ;;
-                "Stop") transmission-remote -t "${i}" --stop && n "Stopped: ${i}" ;;
+                "Start") transmission -t "${i}" --start && n "Started: ${i}" ;;
+                "Stop") transmission -t "${i}" --stop && n "Stopped: ${i}" ;;
                 *) exit ;;
         esac
 }
 
 no_download() {
         tor_id
-        transmission-remote -t "${id}" -G "all"
+        transmission -t "${id}" -G "all"
 }
 
 # Service control follows the installed distribution; package selection belongs
@@ -164,6 +206,11 @@ service_installed() {
 }
 
 search() {
+        [ "${NAS}" ] && {
+                librewolf "http://$(ssh -G nas 2> /dev/null | awk '$1 == "hostname" { print $2 }'):9696/search"
+                return
+        }
+
         service_installed prowlarr && service_installed flaresolverr || {
                 n "Search needs Prowlarr and FlareSolverr. Select torrent tools in the installer's full tier."
                 return 1
@@ -234,6 +281,10 @@ list() {
 		P="\033[1;95m"
 		W="\033[1;97m"
 		RES="\033[0m"
+		}
+		/^===$/ {
+		# A new round: clear what is left of the last one, then write over it from the top.
+		printf "\033[J\033[H"
 		print R"+"C"--------"R"+"C"----------"R"+"C"-------"R"+"C"-------"R"+"C"-----------------------------------------------------------"R"+"RES
 		print R"| "W"DONE   "R"| "G"HAVE     "R"| "P"DOWN  "R"| "Y"ETA   "R"| "W"NAME                                                      "R"|"RES
 		print R"+"C"--------"R"+"C"----------"R"+"C"-------"R"+"C"-------"R"+"C"-----------------------------------------------------------"R"+"RES
@@ -266,19 +317,28 @@ list() {
 		}
 		printf R"| "W"%-6s "R"| "G"%-8s "R"| "P"%-5s "R"| "Y"%-5s "R"| "W"%-57s "R"|\n"RES, done, have, speed, eta, substr(title, 1, 57)
 		print R"+"C"--------"R"+"C"----------"R"+"C"-------"R"+"C"-------"R"+"C"-----------------------------------------------------------"R"+"RES
+		fflush()
 		}
 		'
-        footclient -a torrent-float zsh -c 'while true; do tput cup 0 0; transmission-remote -t all -i | awk '"'${awk_script}'"'; sleep 0.1; done'
+        watch="while :; do echo ===; transmission-remote -t all -i; sleep 1; done"
+        [ "${NAS}" ] && watch="ssh_connection.sh doas /usr/local/bin/torrent watch"
+        footclient -a torrent-float zsh -c "${watch} | awk '${awk_script}'"
 }
 
-for tool in transmission-daemon transmission-remote hck; do
+TOOLS="transmission-daemon transmission-remote hck"
+[ "${NAS}" ] && TOOLS="hck"
+for tool in ${TOOLS}; do
         command -v "$tool" >/dev/null 2>&1 || {
                 n "Missing $tool. Select optional torrent tools in the installer's full tier."
                 exit 1
         }
 done
 
-C="$(printf "List\0icon\037text-x-generic\nAdd\0icon\037list-add\nRemove\0icon\037user-trash\nTorrent Prio\0icon\037preferences-system\nFile Prio\0icon\037application-x-bittorrent\nStart/Stop\0icon\037media-playback-paused\nDisable All Files\0icon\037media-playback-stopped\nSearch\0icon\037system-search\nKillall\0icon\037system-shutdown\nDaemon\0icon\037transmission" | m "Torrents")"
+# Only a Transmission on this machine is started and stopped here.
+OWN="\nKillall\0icon\037system-shutdown\nDaemon\0icon\037transmission"
+[ "${NAS}" ] && OWN=""
+
+C="$(printf "List\0icon\037text-x-generic\nAdd\0icon\037list-add\nRemove\0icon\037user-trash\nTorrent Prio\0icon\037preferences-system\nFile Prio\0icon\037application-x-bittorrent\nStart/Stop\0icon\037media-playback-paused\nDisable All Files\0icon\037media-playback-stopped\nSearch\0icon\037system-search${OWN}" | m "Torrents")"
 
 case "${C}" in
         "Add") add ;;

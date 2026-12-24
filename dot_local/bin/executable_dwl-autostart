@@ -37,6 +37,7 @@ start foot --server
 start mako
 start wlsunset -S 06:30 -s 18:30 -d 1800
 start clipse -listen
+start "$HOME/.local/bin/nas_folder.sh"
 # logind tells swayidle about every suspend: lock before it, and after it turn the screens
 # on and replace a lock that died. swayidle without logind support refuses these hooks.
 if [ -d /run/systemd/system ]; then
