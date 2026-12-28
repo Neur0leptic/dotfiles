@@ -233,7 +233,8 @@ search_type() {
 # $1: words to search, $2: LibGen columns to search them in
 # Returns 1 when LibGen cannot be reached and 2 when its page cannot be read.
 search() {
-	REQ="$(printf '%s' "$1" | sed 's/["*:+~<>()@-]/ /g')"
+	# LibGen finds nothing for the Turkish capital İ, neither "İnce Memed" nor "İstanbul".
+	REQ="$(printf '%s' "$1" | sed 's/İ/I/g; s/["*:+~<>()@-]/ /g')"
 	[ -n "$YEAR" ] && REQ="${REQ} year:${YEAR}"
 	[ -n "$BOOK_LANG" ] && REQ="${REQ} lang:${BOOK_LANG}"
 	# LibGen takes one file type per search, so it is asked for both at the same time.
