@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# Ask for a title, author, year and language, search LibGen for PDFs and save
-# the chosen book in ~/Books. A question left empty is not used as a filter.
+# Ask for a title, author, year and language, search LibGen for EPUBs and PDFs
+# and save the chosen book in ~/Books. A question left empty is not used as a filter.
 # Words given as arguments skip the questions: get_books.sh pride prejudice
 #
 # On our own machines all of this happens on the nas. ~/Books there is the folder of
@@ -38,8 +38,8 @@ fi
 SEP="$(printf '\037')"
 
 # Prints the number of matching files ("?" when the page has none), then one
-# line per book: title, authors, publisher, year, language, size, md5 and
-# edition, separated by \037.
+# line per book: title, authors, publisher, year, language, size, md5, edition
+# and file type, separated by \037.
 PARSE='
 function clean(s) {
 	gsub(/<[^>]*>/, " ", s)
@@ -77,7 +77,8 @@ END {
 			}
 		}
 		print clean(title) "\037" clean(cell[3]) "\037" clean(cell[4]) "\037" clean(cell[5]) \
-			"\037" clean(cell[6]) "\037" clean(cell[8]) "\037" md5 "\037" clean(edition)
+			"\037" clean(cell[6]) "\037" clean(cell[8]) "\037" md5 "\037" clean(edition) \
+			"\037" type
 	}
 }'
 
@@ -91,7 +92,7 @@ BEGIN { FS = "\037" }
 }'
 
 # Two lines per book: number and title, then authors, edition, publisher, year,
-# language and size.
+# language, file type and size.
 SHOW='
 # 2 becomes "2nd edition", 17th and Eighth get " edition"; longer forms such
 # as "17th Edition" or "1st ed." stay as LibGen has them.
@@ -123,7 +124,7 @@ BEGIN { FS = "\037" }
 {
 	author = (split($2, part, /[[:space:]]*;[[:space:]]*/) > 2) ? names(part[1], "") " et al." : names($2, "; ")
 	details = ""
-	add(author); add(edition($8)); add($3); add($4); add(names($5, ", ")); add($6)
+	add(author); add(edition($8)); add($3); add($4); add(names($5, ", ")); add(toupper($9)); add($6)
 	printf "%s%2d%s  %s%s%s\n", cy, NR, cn, cw, $1, cn
 	if (details != "") printf "    %s%s%s\n", cb, details, cn
 }'
@@ -222,22 +223,37 @@ libgen() {
 	curl --connect-timeout 20 -A "$USERAGENT" "$@"
 }
 
+# $1: file type, $2: LibGen columns to search in
+search_type() {
+	libgen -fsS --max-time 60 -o "${WORK}/page.${1}" \
+		-G "https://${LIBGEN_DOMAIN}/index.php" --data-urlencode "req=${REQ} ext:${1}" \
+		--data "${2}&objects%5B%5D=f&topics%5B%5D=l&topics%5B%5D=f&res=25&filesuns=all&gmode=on"
+}
+
 # $1: words to search, $2: LibGen columns to search them in
 # Returns 1 when LibGen cannot be reached and 2 when its page cannot be read.
 search() {
-	REQ="$(printf '%s' "$1" | sed 's/["*:+~<>()@-]/ /g') ext:pdf"
+	REQ="$(printf '%s' "$1" | sed 's/["*:+~<>()@-]/ /g')"
 	[ -n "$YEAR" ] && REQ="${REQ} year:${YEAR}"
 	[ -n "$BOOK_LANG" ] && REQ="${REQ} lang:${BOOK_LANG}"
-	libgen -fsS --max-time 60 -o "${WORK}/page.html" \
-		-G "https://${LIBGEN_DOMAIN}/index.php" --data-urlencode "req=${REQ}" \
-		--data "${2}&objects%5B%5D=f&topics%5B%5D=l&topics%5B%5D=f&res=25&filesuns=all&gmode=on" || return 1
-	awk "$PARSE" "${WORK}/page.html" > "${WORK}/parsed"
-	TOTAL="$(sed -n 1p "${WORK}/parsed")"
-	sed 1d "${WORK}/parsed" > "${WORK}/books"
+	# LibGen takes one file type per search, so it is asked for both at the same time.
+	search_type epub "$2" 2>/dev/null &
+	search_type pdf "$2"
+	status=$?
+	wait "$!" && [ "$status" -eq 0 ] || return 1
+	TOTAL=0
+	for type in epub pdf; do
+		awk -v type="$type" "$PARSE" "${WORK}/page.${type}" > "${WORK}/parsed"
+		found="$(sed -n 1p "${WORK}/parsed")"
+		sed 1d "${WORK}/parsed" > "${WORK}/${type}"
+		# Every LibGen result page shows its file count, even when nothing matches.
+		[ "$found" = "?" ] && return 2
+		[ "$found" -gt 0 ] && [ ! -s "${WORK}/${type}" ] && return 2
+		TOTAL=$((TOTAL + found))
+	done
+	# One list, in turn an EPUB and a PDF
+	paste -d '\n' "${WORK}/epub" "${WORK}/pdf" | grep . | sed 25q > "${WORK}/books"
 	COUNT="$(wc -l < "${WORK}/books")"
-	# Every LibGen result page shows its file count, even when nothing matches.
-	[ "$TOTAL" = "?" ] && return 2
-	[ "$TOTAL" -gt 0 ] && [ "$COUNT" -eq 0 ] && return 2
 	return 0
 }
 
@@ -269,7 +285,7 @@ show_results() {
 }
 
 # $1 without characters that cannot be in a file name, cut to 180 bytes so the
-# year and ".pdf" still fit
+# year and ".epub" still fit
 file_name() {
 	printf '%s\n' "$1" | awk '{
 		gsub(/\//, "-")
@@ -293,6 +309,14 @@ file_md5() {
 	[ -f "$1" ] && md5sum < "$1" | cut -d ' ' -f 1
 }
 
+readable() {
+	case "$B_TYPE" in
+	# A zip file with this entry; it shows every reader where the book starts.
+	epub) grep -q 'META-INF/container.xml' "$BOOK" ;;
+	*) pdfinfo "$BOOK" >/dev/null 2>&1 ;;
+	esac
+}
+
 get_book() {
 	ROW="$(sed -n "${1}p" "${WORK}/books")"
 	OLD_IFS="$IFS"
@@ -301,10 +325,10 @@ get_book() {
 	set -- $ROW
 	set +f
 	IFS="$OLD_IFS"
-	B_TITLE="$1" B_AUTHOR="$2" B_YEAR="$4" B_MD5="$7"
+	B_TITLE="$1" B_AUTHOR="$2" B_YEAR="$4" B_MD5="$7" B_TYPE="$9"
 
 	printf '\n%sDownloading:%s %s\n' "$BLUE" "$NC" "$B_TITLE"
-	BOOK="${WORK}/book.pdf"
+	BOOK="${WORK}/book.${B_TYPE}"
 	rm -f "$BOOK"
 	failed=0
 	while :; do
@@ -346,9 +370,9 @@ get_book() {
 		fi
 		sleep "$RETRY_DELAY"
 	done
-	pdfinfo "$BOOK" >/dev/null 2>&1 || {
+	readable || {
 		rm -f "$BOOK"
-		error "This file is not a readable PDF. Try another number."
+		error "This file is not a readable $(printf '%s' "$B_TYPE" | tr '[:lower:]' '[:upper:]'). Try another number."
 		return 1
 	}
 
@@ -366,16 +390,18 @@ get_book() {
 		umask 002
 		DIR="${DIR}/$(file_name "${B_AUTHOR:-Unknown}")/$(file_name "${B_YEAR:+${B_YEAR} - }${B_TITLE:-$B_MD5}")"
 	fi
-	DEST="${DIR}/${NAME}.pdf"
+	DEST="${DIR}/${NAME}.${B_TYPE}"
 	i=2
 	while [ -e "$DEST" ]; do
-		DEST="${DIR}/${NAME} (${i}).pdf"
+		DEST="${DIR}/${NAME} (${i}).${B_TYPE}"
 		i=$((i + 1))
 	done
 	mkdir -p "$DIR" && cp "$BOOK" "$DEST" || {
 		error "Could not save the book in ${DIR}."
 		return 1
 	}
+	# On the nas: Audiobookshelf finds the cover inside an EPUB, but not inside a PDF.
+	command -v pdf-cover >/dev/null 2>&1 && pdf-cover "$DEST"
 	printf '%sSaved:%s %s\n' "$GREEN" "$NC" "$DEST"
 }
 
@@ -393,7 +419,7 @@ get_audiobook() {
 choose_book() {
 	while :; do
 		CHOICES="Enter for a new search, q to quit:"
-		[ -x "$TORRENT" ] && [ "$KIND" = "PDF" ] && CHOICES="a for audiobooks, ${CHOICES}"
+		[ -x "$TORRENT" ] && [ "$KIND" = "book" ] && CHOICES="a for audiobooks, ${CHOICES}"
 		[ "$COUNT" -gt 0 ] && CHOICES="Number to download, ${CHOICES}"
 		printf '\n%s%s%s ' "$YELLOW" "$CHOICES" "$NC"
 		read -r CHOICE || {
@@ -492,11 +518,11 @@ while :; do
 		exit 1
 		;;
 	esac
-	KIND="PDF"
+	KIND="book"
 	if [ "$COUNT" -gt 0 ]; then
 		show_results
 	else
-		error "No PDF found. Try fewer words, or leave the year and language empty."
+		error "No book found. Try fewer words, or leave the year and language empty."
 		[ -x "$TORRENT" ] || {
 			printf '\n'
 			continue

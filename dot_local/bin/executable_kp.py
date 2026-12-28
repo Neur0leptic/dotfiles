@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import re
 import secrets
 import string
 import sys
@@ -49,6 +50,19 @@ def save(kp):
     # Saving with the derived key keeps the KDF salt (seeds and IVs still
     # change), so the cached key stays valid and saving skips Argon2.
     kp.save(transformed_key=kp.transformed_key)
+
+
+def note_deletion(kp, entry):
+    """List the entry as deleted, or a phone that merges its older copy brings it back."""
+    from datetime import datetime, timezone
+    from lxml.builder import E
+
+    root = kp.tree.find("Root")
+    if root.find("DeletedObjects") is None:
+        root.append(E.DeletedObjects())
+    when = kp._encode_time(datetime.now(timezone.utc))
+    root.find("DeletedObjects").append(
+        E.DeletedObject(E.UUID(entry._element.find("UUID").text), E.DeletionTime(when)))
 
 
 def main():
@@ -130,15 +144,22 @@ def main():
         entry = kp.find_entries(title=" ".join(sys.argv[2:]), first=True)
         if entry:
             entry.delete()
+            note_deletion(kp, entry)
             save(kp)
 
     elif cmd == "apply":
         entry = kp.find_entries(title=" ".join(sys.argv[2:]), first=True)
         if not entry:
             sys.exit(1)
-        for line in sys.stdin:
-            line = line.rstrip("\n\r")
-            if not line or ": " not in line:
+        # The old state stays in the entry's history. The phones' app merges by the time.
+        entry.save_history()
+        entry.touch(modify=True)
+        # "show" prints the notes last, they can have several lines.
+        fields, *notes = re.split(r"^Notes: ?", sys.stdin.read(), maxsplit=1, flags=re.M)
+        if notes:
+            entry.notes = notes[0].rstrip("\n")
+        for line in fields.splitlines():
+            if ": " not in line:
                 continue
             key, value = line.split(": ", 1)
             key = key.lower()
@@ -150,8 +171,6 @@ def main():
                 entry.password = value
             elif key == "url":
                 entry.url = value or ""
-            elif key == "notes":
-                entry.notes = value or ""
         save(kp)
 
 

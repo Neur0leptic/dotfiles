@@ -4,7 +4,11 @@
 
 umask 077
 
-DB="${KPASS_DB:-${HOME}/keepass/passwords.kdbx}"
+# The one file of all devices, on the nas (nas_folder.sh). Every start copies it to ~/keepass;
+# with the nas away that copy opens, only for reading.
+DB="${KPASS_DB:-${HOME}/nas/keepass/passwords.kdbx}"
+COPY="${HOME}/keepass/passwords.kdbx"
+AWAY=""
 PASSFILE="${KPASS_PASSFILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/keepass/pass.gpg}"
 # A plain password file, when present, opens the database without a prompt.
 PLAINFILE="${KPASS_PLAINFILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/keepass/pass}"
@@ -45,6 +49,14 @@ CACHE_TTL=30
 KEY_CACHE="${runtime_dir%/}/kprofi-key"
 
 [ -f "${PLAINFILE}" ] || [ -f "${PASSFILE}" ] || fail "Missing ${PASSFILE}"
+mkdir -p "${COPY%/*}"
+# Reading over a lost connection can take 20 seconds, so the menu waits for the file only three.
+if read -r -t 3 _ < <(cp -- "${DB}" "${COPY}.new" 2> /dev/null && echo); then
+        mv -f -- "${COPY}.new" "${COPY}"
+elif [ -f "${COPY}" ]; then
+        DB="${COPY}" AWAY=1
+        notify-send "KeePass" "The nas is away: copy of $(date -r "${COPY}" '+%-d %b %H:%M'), only for reading"
+fi
 [ -f "${DB}" ] || fail "Missing ${DB}"
 [ -x "${KP_BIN}" ] || fail "Missing ${KP_BIN}"
 
@@ -85,7 +97,10 @@ fi
 [ -n "${PASS}" ] || fail "Failed to decrypt password"
 
 kp() {
-        KPASS_DB="${DB}" KPASS_PASSWORD="${PASS}" KPASS_KEY_CACHE="${KEY_CACHE}" "${KP_BIN}" "$@"
+        KPASS_DB="${DB}" KPASS_PASSWORD="${PASS}" KPASS_KEY_CACHE="${KEY_CACHE}" "${KP_BIN}" "$@" || return
+        case "$1" in
+                add | apply | rm) cp -- "${DB}" "${COPY}" 2> /dev/null || : ;;
+        esac
 }
 
 edit_entry() {
@@ -98,8 +113,11 @@ edit_entry() {
         footclient -a kprofi --window-size-chars=90x30 nvim -n \
                 -c "setlocal ft=conf nobackup nowritebackup" "${entry_tmp}"
         if ! cmp -s "${entry_tmp}" "${entry_orig}"; then
-                kp apply "${entry}" < "${entry_tmp}"
-                notify-send "KeePass" "Updated: ${entry}"
+                if kp apply "${entry}" < "${entry_tmp}"; then
+                        notify-send "KeePass" "Updated: ${entry}"
+                else
+                        notify-send "KeePass" "Not saved: ${entry}"
+                fi
                 rm -f -- "${CACHE_FILE}"
         fi
         rm -f -- "${entry_tmp}" "${entry_orig}"
@@ -111,8 +129,9 @@ action_menu() {
         local entry="$1"
         local details
         details=$(kp show "${entry}") || return
-        local action
-        action=$(printf "OK\0icon\x1fedit-copy\nEdit\0icon\x1faccessories-text-editor\nDelete\0icon\x1fuser-trash" | rofi -dmenu -show-icons -l 3 -p "${entry}" -mesg "${details}")
+        local action rows="OK\0icon\x1fedit-copy"
+        [ -n "${AWAY}" ] || rows+="\nEdit\0icon\x1faccessories-text-editor\nDelete\0icon\x1fuser-trash"
+        action=$(printf "${rows}" | rofi -dmenu -show-icons -l 3 -p "${entry}" -mesg "${details}")
         case "${action}" in
                 "Edit") edit_entry "${entry}" ;;
                 "Delete")
@@ -145,6 +164,7 @@ done
 
 case "${main_choice%% *}" in
         0) # Add
+                [ -z "${AWAY}" ] || fail "The nas is away, nothing can be added now"
                 title=$(rofi -dmenu -show-icons -p "Title")
                 [ -n "${title}" ] || exit 0
                 user=$(rofi -dmenu -show-icons -p "Username (optional)")
