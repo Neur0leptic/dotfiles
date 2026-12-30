@@ -21,10 +21,12 @@ if [ -z "${GET_BOOKS_MULLVAD:-}" ] && command -v wireguard.sh >/dev/null 2>&1; t
 	exec wireguard.sh mullvad-only "$0" "$@"
 fi
 
-LIBGEN_DOMAIN="libgen.li"
+# All of them lead to the same library, and one can be silent for hours.
+LIBGEN_DOMAINS="libgen.vg libgen.la libgen.gl libgen.li"
+LIBGEN_DOMAIN="${LIBGEN_DOMAINS%% *}"
 BOOKS_DIR="${HOME}/Books"
-# Tries in a row that bring no new data before a download is given up
-TRIES="3"
+# Tries in a row that bring no new data before a download is given up: twice at each address
+TRIES="8"
 RETRY_DELAY="5"
 
 # Colors follow the rofi theme: prompts yellow, details blue, saved green, errors red.
@@ -211,15 +213,26 @@ ask_questions() {
 	done
 }
 
+# Takes the next address; this one comes last.
+next_domain() {
+	LIBGEN_DOMAINS="${LIBGEN_DOMAINS#* } ${LIBGEN_DOMAIN}"
+	LIBGEN_DOMAIN="${LIBGEN_DOMAINS%% *}"
+}
+
+over_vps() {
+	case "$(cat /run/wireguard-exit 2>/dev/null)" in
+	vps*) return 0 ;;
+	esac
+	return 1
+}
+
 # curl for LibGen. The nas can be on its way over the VPS for a while; LibGen must not see that
 # address, so nothing is sent then.
 libgen() {
-	case "$(cat /run/wireguard-exit 2>/dev/null)" in
-	vps*)
+	over_vps && {
 		error "Mullvad is not reachable right now, and LibGen may be opened only through it."
 		return 1
-		;;
-	esac
+	}
 	curl --connect-timeout 20 -A "$USERAGENT" "$@"
 }
 
@@ -367,7 +380,8 @@ get_book() {
 				error "Download did not work. Try another number."
 				return 1
 			}
-			error "Download failed. Trying again in ${RETRY_DELAY} seconds ($((failed + 1)) of ${TRIES})..."
+			next_domain
+			error "Download failed. Trying ${LIBGEN_DOMAIN} in ${RETRY_DELAY} seconds ($((failed + 1)) of ${TRIES})..."
 		fi
 		sleep "$RETRY_DELAY"
 	done
@@ -508,8 +522,14 @@ while :; do
 
 	printf '\n'
 	info "Searching LibGen..."
-	search "$QUERY" "$FIELDS"
-	case "$?" in
+	for _ in $LIBGEN_DOMAINS; do
+		search "$QUERY" "$FIELDS"
+		status=$?
+		{ [ "$status" -eq 0 ] || over_vps; } && break
+		error "No usable answer from ${LIBGEN_DOMAIN}."
+		next_domain
+	done
+	case "$status" in
 	1)
 		error "Could not reach LibGen. Check your connection and try again."
 		exit 1
