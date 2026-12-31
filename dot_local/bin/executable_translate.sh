@@ -81,7 +81,7 @@ fi
 echo "$result"
 
 # Kaydet
-WIKI="$HOME/vimwiki/translations.md"
+WIKI="$HOME/nas/vimwiki/translations.md"
 mkdir -p "$(dirname "$WIKI")"
 {
         echo ""

@@ -58,7 +58,7 @@ run = "cd ~/.local/bin/"
 
 [[mgr.prepend_keymap]]
 on = [ "g", "B" ]
-run = "cd ~/Books"
+run = "cd ~/nas/media/books"
 
 [[mgr.prepend_keymap]]
 on = [ "g", "l" ]
@@ -74,7 +74,7 @@ run = "cd --interactive"
 
 [[mgr.prepend_keymap]]
 on = [ "g", "v" ]
-run = "cd ~/vimwiki"
+run = "cd ~/nas/vimwiki"
 
 [[mgr.prepend_keymap]]
 on = [ "g", "V" ]

@@ -1,11 +1,11 @@
 #!/bin/sh
 
 # Ask for a title, author, year and language, search LibGen for EPUBs and PDFs
-# and save the chosen book in ~/Books. A question left empty is not used as a filter.
+# and save the chosen book in ~/nas/media/books. A question left empty is not used as a filter.
 # Words given as arguments skip the questions: get_books.sh pride prejudice
 #
-# On our own machines all of this happens on the nas. ~/Books there is the folder of
-# Audiobookshelf, and "a" looks for the same words as an audiobook on the torrent sites.
+# On our own machines all of this happens on the nas, in the folder of Audiobookshelf,
+# and "a" looks for the same words as an audiobook on the torrent sites.
 
 # Only the nas has this command.
 TORRENT="/usr/local/bin/torrent"
@@ -24,7 +24,7 @@ fi
 # All of them lead to the same library, and one can be silent for hours.
 LIBGEN_DOMAINS="libgen.vg libgen.la libgen.gl libgen.li"
 LIBGEN_DOMAIN="${LIBGEN_DOMAINS%% *}"
-BOOKS_DIR="${HOME}/Books"
+BOOKS_DIR="${HOME}/nas/media/books"
 # Tries in a row that bring no new data before a download is given up: twice at each address
 TRIES="8"
 RETRY_DELAY="5"

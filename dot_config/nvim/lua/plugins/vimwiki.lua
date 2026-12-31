@@ -4,7 +4,7 @@ return {
 		init = function()
 			vim.g.vimwiki_list = {
 				{
-					path = "~/vimwiki/",
+					path = "~/nas/vimwiki/",
 					syntax = "markdown",
 					ext = ".md",
 				},
