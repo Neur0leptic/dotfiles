@@ -54,6 +54,22 @@ update_system() {
         yay -Syu --devel --noconfirm 2>&1 || true
 }
 
+# An sshfs update from the repositories comes without the patch that lets yazi show the home
+# while the nas is away; neuroarch's recipe then builds the same version with it again.
+update_sshfs() {
+        local dir
+
+        if ! command -v sshfs > /dev/null || [ -e /usr/share/sshfs/mount-point-without-server.patch ]; then
+                return 0
+        fi
+
+        dir="$(mktemp -d)"
+        trap "rm -rf '${dir}'" EXIT
+        cd "${dir}"
+        curl -sSfLO https://raw.githubusercontent.com/Neur0leptic/neuroarch/main/pkgbuilds/sshfs/PKGBUILD
+        makepkg -sri --noconfirm
+}
+
 # Flatpak apps such as GeForce NOW need a Flatpak copy of the NVIDIA driver with
 # exactly the system driver's version; without it they quit or run without the GPU.
 # Flatpak itself fetches only the copy for the loaded driver, which changes at the
@@ -400,6 +416,9 @@ main() {
         tasks["update_system"]="Update Arch and AUR packages.
 		       System updated."
 
+        tasks["update_sshfs"]="Patch sshfs again if an update replaced it.
+		       Sshfs checked."
+
         tasks["update_flatpak_nvidia"]="Match the Flatpak NVIDIA driver to the system driver.
 				       Flatpak NVIDIA driver checked."
 
@@ -424,7 +443,7 @@ main() {
         tasks["run_fstrim"]="Trim the filesystem.
                         Filesystem trimmed."
 
-	task_order=("sync_chezmoi" "sync_wireguard" "update_chezmoi_extras" "update_mirrors" "update_system" "update_flatpak_nvidia" "update_librewolf" "update_blocklists" "update_nchat_signal" "remove_orphans"
+	task_order=("sync_chezmoi" "sync_wireguard" "update_chezmoi_extras" "update_mirrors" "update_system" "update_sshfs" "update_flatpak_nvidia" "update_librewolf" "update_blocklists" "update_nchat_signal" "remove_orphans"
                 "clean_caches" "clean_temp_files" "run_fstrim")
 
         TOTAL_TASKS="${#tasks[@]}"
